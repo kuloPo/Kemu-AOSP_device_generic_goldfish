@@ -1,4 +1,5 @@
 vendor.dlkm.modules.ready      u:object_r:vendor_dlkm_prop:s0 exact bool
+vendor.qemu.kemu.app_tabs      u:object_r:vendor_qemu_prop:s0 exact bool
 vendor.qemu.keyboard_layout    u:object_r:vendor_qemu_prop:s0 exact string
 vendor.qemu.logcat_filter u:object_r:vendor_qemu_prop:s0 exact string
 vendor.qemu.sf.fake_camera     u:object_r:vendor_qemu_prop:s0 exact string

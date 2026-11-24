@@ -70,6 +70,8 @@ PRODUCT_VENDOR_PROPERTIES += \
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.product.cpu.abi=arm64-v8a
 
+PRODUCT_SYSTEM_PROPERTIES += ro.kemu.app_tabs.version=2
+
 # Overrides
 PRODUCT_BRAND := Kemu
 PRODUCT_NAME := sdk_phone64_x86_64_digitalis

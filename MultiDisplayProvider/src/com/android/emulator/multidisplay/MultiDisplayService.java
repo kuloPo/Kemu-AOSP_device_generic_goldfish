@@ -47,6 +47,14 @@ public final class MultiDisplayService extends Service {
                                                                    "1234567", "1234568",
                                                                    "1234569", "1234570",
                                                                    "1234571"};
+    static native int nativeOpenTabs();
+    static native Surface nativeCreateTabSurface(int slot, int width, int height);
+    static native void nativeReleaseTabSurface(int slot);
+
+    static boolean appTabsEnabled() {
+        return android.os.SystemProperties.getBoolean("vendor.qemu.kemu.app_tabs", false);
+    }
+
     private static final int MAX_DISPLAYS = 10;
     private static final int ADD = 1;
     private static final int DEL = 2;
@@ -149,8 +157,6 @@ public final class MultiDisplayService extends Service {
             Log.e(TAG, "Failed to loadLibrary: " + e);
         }
 
-        mListener = new ListenerThread();
-        mListener.start();
 
         mDisplayManager = getSystemService(DisplayManager.class);
         mMultiDisplay = new MultiDisplay[MAX_DISPLAYS + 1];
@@ -158,6 +164,17 @@ public final class MultiDisplayService extends Service {
             Log.d(TAG, "Creating display " + i);
             mMultiDisplay[i] = new MultiDisplay();
         }
+        if (appTabsEnabled()) {
+            AppTabSessions.start(this, mHandler);
+        }
+        mListener = new ListenerThread();
+        mListener.start();
+    }
+
+    @Override
+    public void onDestroy() {
+        AppTabSessions.stop();
+        super.onDestroy();
     }
 
     @Override
@@ -183,6 +200,10 @@ public final class MultiDisplayService extends Service {
     };
 
     private void dump(PrintWriter writer) {
+       if (appTabsEnabled()) {
+           AppTabSessions.dump(writer);
+           return;
+       }
        writer.printf("Max displays: %d\n", MAX_DISPLAYS);
        writer.printf("Unique display ids: %s\n", Arrays.toString(UNIQUE_DISPLAY_ID));
        writer.printf("Default flags: %s\n", flagsToString(FLAGS));
@@ -393,7 +414,12 @@ public final class MultiDisplayService extends Service {
                             Log.e(TAG, "invalid parameters for add/modify display");
                             break;
                         }
-                        addVirtualDisplay(i, width, height, dpi, flag);
+                        final int displayFlags = appTabsEnabled()
+                                ? (flag | DisplayManager.VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL)
+                                        & ~(DisplayManager.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
+                                            | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION)
+                                : flag;
+                        mHandler.post(() -> addVirtualDisplay(i, width, height, dpi, displayFlags));
                         break;
                     }
                     case DEL: {
@@ -402,7 +428,7 @@ public final class MultiDisplayService extends Service {
                             Log.e(TAG, "invalid parameters for delete display");
                             break;
                         }
-                        deleteVirtualDisplay(i);
+                        mHandler.post(() -> deleteVirtualDisplay(i));
                         break;
                     }
                     case SET_DISPLAY: {

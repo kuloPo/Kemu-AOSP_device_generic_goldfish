@@ -28,6 +28,8 @@ public class MultiDisplayServiceReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
+                && !MultiDisplayService.appTabsEnabled()) return;
         if (!isMyServiceRunning(context)) {
             Intent serviceIntent = new Intent(context, MultiDisplayService.class);
             Log.v(TAG, "starting service using intent " + serviceIntent.getAction());

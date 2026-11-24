@@ -27,6 +27,9 @@
 #include <nativehelper/ScopedLocalRef.h>
 #include <qemu_pipe_bp.h>
 #include <sys/epoll.h>
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
 
 #include "android_runtime/AndroidRuntime.h"
 #include "android_runtime/android_view_Surface.h"
@@ -38,7 +41,8 @@
 
 using namespace android;
 
-static int gFd = 0;
+static std::atomic<int> gFd{-1};
+static std::mutex frameMutex;
 static const uint8_t ADD = 1;
 static const uint8_t DEL = 2;
 static const uint8_t QUERY = 3;
@@ -60,20 +64,26 @@ struct FrameListener : public ConsumerBase::FrameAvailableListener {
     sp<BufferItemConsumer> mConsumer;
     uint32_t mId;
     uint32_t mCb;
+    const bool mTab;
+    bool mRetired = false;
+    void publish(uint32_t cb) {
+        uint32_t data[] = {mId, cb};
+        std::vector<uint8_t> buf;
+        fillMsg(buf, mTab ? 5 : BIND, (uint8_t*)data, sizeof(data));
+        qemu_pipe_write_fully(gFd, buf.data(), buf.size());
+    }
 public:
     void onFrameAvailable(const BufferItem& item) override {
         BufferItem bufferItem;
-        mConsumer->acquireBuffer(&bufferItem, 0);
-        ANativeWindowBuffer* b = bufferItem.mGraphicBuffer->getNativeBuffer();
+        if (mConsumer->acquireBuffer(&bufferItem, 0) != OK) return;
+        ANativeWindowBuffer* b = bufferItem.mGraphicBuffer
+                ? bufferItem.mGraphicBuffer->getNativeBuffer() : nullptr;
         if (b && b->handle) {
             const cb_handle_t* cb = cb_handle_t::from(b->handle);
-            if (mCb != cb->hostHandle) {
-                ALOGI("sent cb %d", cb->hostHandle);
+            std::lock_guard<std::mutex> lock(frameMutex);
+            if (cb && !mRetired && mCb != cb->hostHandle) {
                 mCb = cb->hostHandle;
-                uint32_t data[] = {mId, mCb};
-                std::vector<uint8_t> buf;
-                fillMsg(buf, BIND, (uint8_t*)data, sizeof(data));
-                qemu_pipe_write_fully(gFd, buf.data(), buf.size());
+                publish(mCb);
             }
         }
         else {
@@ -84,8 +94,13 @@ public:
     void setDefaultBufferSize(uint32_t w, uint32_t h) {
         mConsumer->setDefaultBufferSize(w, h);
     }
-    FrameListener(sp<BufferItemConsumer>& consumer, uint32_t id)
-        : mConsumer(consumer), mId(id), mCb(0) { }
+    void retire() {
+        std::lock_guard<std::mutex> lock(frameMutex);
+        mRetired = true;
+        publish(0);
+    }
+    FrameListener(sp<BufferItemConsumer>& consumer, uint32_t id, bool tab = false)
+        : mConsumer(consumer), mId(id), mCb(0), mTab(tab) { }
 };
 
 sp<FrameListener> gFrameListener[MAX_DISPLAYS + 1];
@@ -103,11 +118,38 @@ static jobject nativeCreateSurface(JNIEnv *env, jobject obj, jint id, jint width
     return android_view_Surface_createFromSurface(env, surface);
 }
 
+// Accessed on the display service main thread. Frame delivery runs on Binder threads.
+static std::unordered_map<int, sp<FrameListener>> tabListeners;
+
+static jobject nativeCreateTabSurface(JNIEnv* env, jclass, jint id, jint width, jint height) {
+    if (gFd < 0 || tabListeners.count(id)) return nullptr;
+    auto [consumer, surface] = BufferItemConsumer::create(GRALLOC_USAGE_HW_RENDER);
+    if (!consumer || !surface) return nullptr;
+    sp<FrameListener> listener = new FrameListener(consumer, id, true);
+    listener->setDefaultBufferSize(width, height);
+    consumer->setFrameAvailableListener(listener);
+    jobject result = android_view_Surface_createFromSurface(env, surface);
+    if (result != nullptr) tabListeners.emplace(id, listener);
+    return result;
+}
+
+static void nativeReleaseTabSurface(JNIEnv*, jclass, jint id) {
+    auto it = tabListeners.find(id);
+    if (it != tabListeners.end()) {
+        it->second->retire();
+        tabListeners.erase(it);
+    }
+}
+
+static jint nativeOpenTabs(JNIEnv*, jclass) {
+    return qemu_pipe_open_ns(nullptr, "kemu-app-tabs-v2", O_RDWR);
+}
+
 static jint nativeOpen(JNIEnv* env, jobject obj) {
     // Open pipe
     gFd = qemu_pipe_open_ns(NULL, "multidisplay", O_RDWR);
     if (gFd < 0) {
-        ALOGE("Error opening multidisplay pipe %d", gFd);
+        ALOGE("Error opening multidisplay pipe %d", gFd.load());
     } else {
         std::vector<uint8_t> buf;
         fillMsg(buf, QUERY, nullptr, 0);
@@ -174,6 +216,9 @@ static bool nativeResizeListener(JNIEnv* env, jobject obj, jint id, jint w, jint
 }
 
 static JNINativeMethod sMethods[] = {
+    { "nativeCreateTabSurface", "(III)Landroid/view/Surface;", (void*) nativeCreateTabSurface },
+    { "nativeReleaseTabSurface", "(I)V", (void*) nativeReleaseTabSurface },
+    { "nativeOpenTabs", "()I", (void*) nativeOpenTabs },
     { "nativeOpen", "()I", (void*) nativeOpen },
     { "nativeCreateSurface", "(III)Landroid/view/Surface;", (void*) nativeCreateSurface },
     { "nativeReadPipe", "([I)Z", (void*) nativeReadPipe},

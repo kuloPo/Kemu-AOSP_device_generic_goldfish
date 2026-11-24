@@ -16,4 +16,6 @@
 
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <string name="app_name">Emulator Multi Display Provider</string>
+    <string name="tabs_allocation_failed">Could not create a display for this app.</string>
+    <string name="tabs_starting">Preparing app displays. Try again in a moment.</string>
 </resources>
