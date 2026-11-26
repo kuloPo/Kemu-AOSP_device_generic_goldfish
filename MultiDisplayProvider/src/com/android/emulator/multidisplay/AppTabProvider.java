@@ -24,7 +24,7 @@ public final class AppTabProvider extends ContentProvider {
             int recentTaskId = extras == null ? ActivityTaskManager.INVALID_TASK_ID
                     : extras.getInt("recentTaskId", ActivityTaskManager.INVALID_TASK_ID);
             return AppTabSessions.open(getContext(), pkg, extras != null && extras.getBoolean("shortcut"),
-                    recentTaskId);
+                    recentTaskId, extras == null ? Long.MAX_VALUE : extras.getLong("deadline", Long.MAX_VALUE));
         }
         return Bundle.EMPTY;
     }

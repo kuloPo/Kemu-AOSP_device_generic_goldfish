@@ -41,7 +41,10 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 final class AppTabSessions implements AppTabChannel.Listener, InputManager.InputDeviceListener {
     private static volatile AppTabSessions instance;
@@ -266,7 +269,11 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
         if (s != null) s.scheduleRefresh();
     }
 
-    static Bundle open(Context context, String pkg, boolean deliverIntent, int recentTaskId) {
+    static Bundle open(Context context, String pkg, boolean deliverIntent, int recentTaskId,
+            long clientDeadline) {
+        long now = SystemClock.uptimeMillis();
+        long deadline = Math.min(clientDeadline, now + LAUNCH_TIMEOUT_MS);
+        if (deadline <= now) return null;
         AppTabSessions s = instance;
         if (!MultiDisplayService.appTabsEnabled()) return Bundle.EMPTY;
         if (s == null) {
@@ -275,19 +282,32 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
                     Toast.makeText(context, R.string.tabs_starting, Toast.LENGTH_SHORT).show());
             return handled();
         }
-        FutureTask<Bundle> request = new FutureTask<>(() -> s.reserve(pkg, deliverIntent, recentTaskId));
-        s.main.post(request);
-        try { return request.get(); }
-        catch (Exception e) { throw new IllegalStateException("Cannot allocate application display", e); }
+        FutureTask<Bundle> request = new FutureTask<>(() -> instance == s
+                && SystemClock.uptimeMillis() < deadline
+                ? s.reserve(pkg, deliverIntent, recentTaskId, deadline) : null);
+        if (!s.main.post(request)) return null;
+        try {
+            return request.get(Math.max(0, deadline - SystemClock.uptimeMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            Log.w("KemuTabs", "Cannot resolve application display", e);
+        } finally {
+            s.main.removeCallbacks(request);
+            request.cancel(false);
+        }
+        return null;
     }
 
-    private Bundle reserve(String pkg, boolean deliverIntent, int recentTaskId) throws RemoteException {
+    private Bundle reserve(String pkg, boolean deliverIntent, int recentTaskId, long deadline)
+            throws RemoteException {
         if (!connected) {
             Toast.makeText(context, R.string.tabs_starting, Toast.LENGTH_SHORT).show();
             return handled();
         }
         pendingLaunch = null;
         refresh();
+        if (SystemClock.uptimeMillis() >= deadline) return null;
         if (recentTaskId != ActivityTaskManager.INVALID_TASK_ID) {
             // A task can belong to a tab even when its activity is from another package.
             for (int i = 0; i < slots.size(); i++) {
@@ -320,6 +340,10 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
         if (slot == null) {
             Toast.makeText(context, R.string.tabs_allocation_failed, Toast.LENGTH_LONG).show();
             return handled();
+        }
+        if (SystemClock.uptimeMillis() >= deadline) {
+            release(slot);
+            return null;
         }
         pendingLaunch = slot;
         slot.launchDeadline = SystemClock.uptimeMillis() + LAUNCH_TIMEOUT_MS;
