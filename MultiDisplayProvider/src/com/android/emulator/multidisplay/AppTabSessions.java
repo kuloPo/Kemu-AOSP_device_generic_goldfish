@@ -29,6 +29,7 @@ import android.view.Surface;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
 import android.widget.Toast;
+import android.window.TaskFpsCallback;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -65,6 +66,11 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
     private String audioConfig = "";
     private JSONObject lastTasks;
     private boolean audioReady;
+    private boolean fpsEnabled;
+    private int fpsTask = ActivityTaskManager.INVALID_TASK_ID;
+    private TaskFpsCallback fpsCallback;
+    private int frameRate;
+    private long lastFpsSample;
     private final Set<String> soundingApps = new HashSet<>();
     private boolean connected;
     private Slot pendingLaunch;
@@ -130,6 +136,7 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
         }
         while (s.slots.size() > 0) s.release(s.slots.valueAt(0));
         s.main.removeCallbacks(s.pollAudio);
+        s.disconnected();
         s.channel.stop();
         s.main.removeCallbacks(s.refresh);
         try { ActivityTaskManager.getService().unregisterTaskStackListener(s.tasks); }
@@ -382,7 +389,32 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
         refresh();
     }
 
-    @Override public void disconnected() { connected = false; }
+    @Override public void disconnected() {
+        connected = false;
+        fpsEnabled = false;
+        trackFrameRate(ActivityTaskManager.INVALID_TASK_ID);
+    }
+
+    private void trackFrameRate(int taskId) {
+        if (fpsTask == taskId) return;
+        WindowManager wm = context.getSystemService(WindowManager.class);
+        if (fpsCallback != null) {
+            wm.unregisterTaskFpsCallback(fpsCallback);
+            fpsCallback = null;
+        }
+        fpsTask = taskId;
+        frameRate = 0;
+        if (taskId == ActivityTaskManager.INVALID_TASK_ID) return;
+        fpsCallback = new TaskFpsCallback() {
+            @Override public void onFpsReported(float fps) {
+                if (fpsCallback != this) return;
+                frameRate = Math.max(0, Math.round(fps));
+                lastFpsSample = SystemClock.elapsedRealtime();
+                publish();
+            }
+        };
+        wm.registerTaskFpsCallback(taskId, main::post, fpsCallback);
+    }
 
     private List<RunningTaskInfo> running() {
         return ActivityTaskManager.getInstance().getTasks(Integer.MAX_VALUE);
@@ -407,6 +439,10 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
     }
 
     private void applyCommand(JSONObject command) throws RemoteException {
+        if ("fps".equals(command.optString("op"))) {
+            fpsEnabled = command.optBoolean("enabled");
+            return;
+        }
         if ("mute".equals(command.optString("op"))) {
             Slot tab = slots.get(command.optInt("slot", -1));
             if (tab != null && !tab.closing && tab.token.equals(command.optString("token"))) {
@@ -491,6 +527,11 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
                 }
             }
             lastTasks.put("audio", audio);
+            if (fpsEnabled) {
+                // SurfaceFlinger can stop sampling when the display goes idle.
+                lastTasks.put("fps", SystemClock.elapsedRealtime() - lastFpsSample < 1500
+                        ? frameRate : 0);
+            }
             String encoded = lastTasks.toString();
             if (!encoded.equals(previous)) {
                 previous = encoded;
@@ -563,6 +604,8 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
             }
             JSONObject snapshot = new JSONObject().put("epoch", generation).put("seq", sequence)
                     .put("active", active).put("input", inputSlot).put("tabs", sessions);
+            trackFrameRate(fpsEnabled && active >= 0 ? focused.taskId
+                    : ActivityTaskManager.INVALID_TASK_ID);
             lastTasks = snapshot;
             publish();
         } catch (RemoteException | RuntimeException | JSONException e) {
