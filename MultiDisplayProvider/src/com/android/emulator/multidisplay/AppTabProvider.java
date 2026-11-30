@@ -15,8 +15,12 @@ public final class AppTabProvider extends ContentProvider {
     @Override public Bundle call(String method, String pkg, Bundle extras) {
         getContext().enforceCallingPermission("com.android.launcher3.permission.OPEN_KEMU_APP_TAB",
                 "Launcher permission required");
-        if (!"com.android.launcher3".equals(getCallingPackage())
-                || !UserHandle.SYSTEM.equals(Binder.getCallingUserHandle())) {
+        if (!UserHandle.SYSTEM.equals(Binder.getCallingUserHandle())) return Bundle.EMPTY;
+        if ("openSettings".equals(method) && "com.android.systemui".equals(getCallingPackage())) {
+            return AppTabSessions.open(getContext(), "com.android.settings", true,
+                    ActivityTaskManager.INVALID_TASK_ID, Long.MAX_VALUE);
+        }
+        if (!"com.android.launcher3".equals(getCallingPackage())) {
             return Bundle.EMPTY;
         }
         if ("refreshFocus".equals(method)) AppTabSessions.refreshFocus();
