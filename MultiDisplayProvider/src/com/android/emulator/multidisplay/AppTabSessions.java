@@ -50,6 +50,8 @@ import java.util.concurrent.TimeoutException;
 final class AppTabSessions implements AppTabChannel.Listener, InputManager.InputDeviceListener {
     private static volatile AppTabSessions instance;
     private static final long LAUNCH_TIMEOUT_MS = 10000;
+    private static final long INITIAL_INPUT_RETRY_MS = 32;
+    private long inputRetryMs = INITIAL_INPUT_RETRY_MS;
     private final Context context;
     private final InputManager input;
     private String touchDescriptor;
@@ -601,6 +603,16 @@ final class AppTabSessions implements AppTabChannel.Listener, InputManager.Input
                         .put("label", s.label).put("package", s.pkg).put("token", s.token)
                         .put("width", s.width).put("height", s.height)
                         .put("rotation", displayInfo.rotation).put("task", top.taskId));
+            }
+            // A task-stack notification can arrive before the focused task becomes visible.
+            // Recheck readiness even if the transition produces no further notifications.
+            if (active > 0 && inputSlot < 0) {
+                if (!main.hasCallbacks(refresh)) {
+                    main.postDelayed(refresh, inputRetryMs);
+                    inputRetryMs = Math.min(inputRetryMs * 2, 1000);
+                }
+            } else {
+                inputRetryMs = INITIAL_INPUT_RETRY_MS;
             }
             JSONObject snapshot = new JSONObject().put("epoch", generation).put("seq", sequence)
                     .put("active", active).put("input", inputSlot).put("tabs", sessions);
